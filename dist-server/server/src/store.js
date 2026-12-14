@@ -36,6 +36,7 @@ async function loadState(file) {
                     continue;
                 state.devices[token] = {
                     token,
+                    provider: device.provider === 'fcm' ? 'fcm' : 'expo',
                     platform: device.platform === 'ios' ? 'ios' : 'android',
                     channelId: device.channelId,
                     soundFile: typeof device.soundFile === 'string' ? device.soundFile : null,

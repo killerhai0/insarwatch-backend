@@ -5,6 +5,7 @@ const node_http_1 = require("node:http");
 const monitoring_1 = require("../../src/domain/monitoring");
 const alarms_1 = require("../../src/domain/alarms");
 const api_1 = require("../../src/services/api");
+const firebase_1 = require("./firebase");
 const config_1 = require("./config");
 const push_1 = require("./push");
 const store_1 = require("./store");
@@ -106,7 +107,8 @@ async function poll() {
         const incoming = await (0, api_1.fetchReadings)(config.apiUrl);
         state.readings = (0, monitoring_1.mergeReadings)(state.readings, incoming, config.readingRetentionMs);
         const now = Date.now();
-        const messages = [];
+        const expoMessages = [];
+        const fcmPending = [];
         const pending = [];
         for (const device of Object.values(state.devices)) {
             if (!device.notificationsEnabled)
@@ -131,30 +133,64 @@ async function poll() {
             }
             for (const event of events) {
                 const key = `${event.sensorId}:${event.axis}`;
-                if ((0, monitoring_1.shouldNotify)(gates[key], event.level, event.timestamp, now, config.reAlertMs)) {
-                    messages.push((0, push_1.buildPushMessage)(event, device));
-                    pending.push({
-                        token: device.token,
+                if (!(0, monitoring_1.shouldNotify)(gates[key], event.level, event.timestamp, now, config.reAlertMs)) {
+                    continue;
+                }
+                pending.push({
+                    token: device.token,
+                    key,
+                    level: event.level,
+                    timestamp: event.timestamp,
+                });
+                if (device.provider === 'fcm') {
+                    fcmPending.push({
+                        device,
                         key,
                         level: event.level,
                         timestamp: event.timestamp,
+                        title: `${(0, monitoring_1.alertLevelLabel)(event.severity)} · Sensor ${event.sensorId}`,
+                        body: event.message,
+                        data: {
+                            sensorId: event.sensorId,
+                            axis: event.axis,
+                            level: String(event.level),
+                            window: event.window,
+                            timestamp: String(event.timestamp),
+                        },
                     });
+                }
+                else {
+                    expoMessages.push((0, push_1.buildPushMessage)(event, device));
                 }
             }
             state.gates[device.token] = gates;
         }
-        if (messages.length > 0) {
-            const errors = await (0, push_1.sendPushMessages)(messages, config.pushEndpoint, config.expoAccessToken);
+        const failures = [];
+        if (expoMessages.length > 0) {
+            const errors = await (0, push_1.sendPushMessages)(expoMessages, config.pushEndpoint, config.expoAccessToken);
+            failures.push(...errors);
+        }
+        for (const item of fcmPending) {
+            try {
+                await (0, firebase_1.sendFcmNotification)(item.device, item.title, item.body, item.data);
+            }
+            catch (cause) {
+                const message = cause instanceof Error ? cause.message : String(cause);
+                failures.push(`FCM ${item.device.token.slice(0, 14)}…: ${message}`.slice(0, 240));
+            }
+        }
+        const total = expoMessages.length + fcmPending.length;
+        if (total > 0) {
             lastPushAt = Date.now();
-            lastPushCount = messages.length;
-            lastPushError = errors.length > 0 ? errors.slice(0, 3).join(' | ') : null;
-            if (errors.length === 0) {
+            lastPushCount = total;
+            lastPushError = failures.length > 0 ? failures.slice(0, 3).join(' | ') : null;
+            if (failures.length === 0) {
                 for (const item of pending) {
                     const gates = state.gates[item.token] ?? {};
                     gates[item.key] = { level: item.level, at: now, timestamp: item.timestamp };
                     state.gates[item.token] = gates;
                 }
-                console.log(`[poll] ${messages.length} alerta(s) enviadas`);
+                console.log(`[poll] ${total} alerta(s) enviadas`);
             }
             else {
                 console.warn('[poll] push con errores:', lastPushError);
@@ -183,8 +219,13 @@ async function handleRegister(request, response) {
         return;
     }
     const token = typeof body.token === 'string' ? body.token.trim() : '';
-    if (!(0, push_1.isExpoPushToken)(token)) {
+    const provider = body.provider === 'fcm' ? 'fcm' : 'expo';
+    if (provider === 'expo' && !(0, push_1.isExpoPushToken)(token)) {
         json(response, 400, { ok: false, error: 'Token de Expo inválido' });
+        return;
+    }
+    if (provider === 'fcm' && (token.length < 40 || token.length > 4_096 || /\s/.test(token))) {
+        json(response, 400, { ok: false, error: 'Token FCM inválido' });
         return;
     }
     const platform = body.platform === 'ios' ? 'ios' : body.platform === 'android' ? 'android' : null;
@@ -227,6 +268,7 @@ async function handleRegister(request, response) {
     const now = Date.now();
     const device = {
         token,
+        provider,
         platform,
         channelId,
         soundFile,
@@ -276,6 +318,20 @@ async function handleTest(request, response) {
         json(response, 404, { ok: false, error: 'Dispositivo no registrado' });
         return;
     }
+    if (device.provider === 'fcm') {
+        let errors = [];
+        try {
+            await (0, firebase_1.sendFcmNotification)(device, 'Prueba de alerta · INSAR Watch', 'El servidor push está enviando notificaciones correctamente.', { test: 'true' });
+        }
+        catch (cause) {
+            errors = [cause instanceof Error ? cause.message : String(cause)];
+        }
+        json(response, errors.length > 0 ? 502 : 200, {
+            ok: errors.length === 0,
+            errors,
+        });
+        return;
+    }
     const errors = await (0, push_1.sendPushMessages)([(0, push_1.buildTestPush)(device)], config.pushEndpoint, config.expoAccessToken);
     json(response, errors.length > 0 ? 502 : 200, {
         ok: errors.length === 0,
@@ -294,6 +350,7 @@ async function handleRequest(request, response) {
         json(response, 200, {
             ok: true,
             service: 'insar-push',
+            firebaseReady: (0, firebase_1.firebaseReady)(),
             devices: Object.keys(state.devices).length,
             readings: state.readings.length,
             apiUrl: config.apiUrl,

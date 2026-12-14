@@ -11,5 +11,7 @@
   "scripts": {
     "start": "node server.js"
   },
-  "dependencies": {}
+  "dependencies": {
+    "firebase-admin": "^14.6.0"
+  }
 }

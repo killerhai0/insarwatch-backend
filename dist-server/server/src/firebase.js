@@ -31,16 +31,13 @@ function initFirebaseAdmin() {
 function firebaseReady() {
     return initFirebaseAdmin();
 }
-function rawSoundName(device) {
-    if (!device.soundFile)
-        return undefined;
-    return device.soundFile.replace(/\.wav$/i, '');
-}
 async function sendFcmNotification(device, title, body, data = {}) {
     if (!initFirebaseAdmin()) {
         throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON no está configurado');
     }
-    const sound = rawSoundName(device);
+    // En Android el sonido y la vibración los define el canal de notificación
+    // que la app registró (insar-alert-<tono>-<v|n>). Enviar "sound" aquí puede
+    // hacer que FCM marque la notificación como silenciosa si no lo resuelve.
     const message = {
         token: device.token,
         notification: { title, body },
@@ -48,8 +45,8 @@ async function sendFcmNotification(device, title, body, data = {}) {
             priority: 'high',
             notification: {
                 channelId: device.channelId,
-                ...(sound ? { sound } : {}),
-                defaultVibrateTimings: true,
+                priority: 'max',
+                defaultVibrateTimings: false,
             },
         },
         data,

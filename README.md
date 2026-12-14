@@ -1,86 +1,77 @@
-# INSAR Watch - servidor push
+# INSAR Watch - backend de notificaciones
 
-Servidor Node que consulta la API de sensores, evalúa las mismas ventanas de alerta que la app (1 hora y 24 horas, por `pitch` y `roll`) y envía notificaciones por Expo Push.
-
-Reemplaza al backend anterior de Web Push/FCM con umbral de 1°. La app actual usa Expo Push y los endpoints nuevos.
-
-## Servicio desplegado
+Servidor Node desplegado en Render que consulta la API de sensores, evalúa las ventanas de alerta de la app (1 hora y 24 horas, por `pitch` y `roll`) y envía las notificaciones.
 
 ```text
 https://insarwatch-backend.onrender.com
 ```
 
-Render despliega automáticamente desde `main` de este repositorio.
+Render despliega automáticamente desde `main`. `server.js` carga el servidor compilado en `dist-server/`.
+
+## Notificaciones
+
+- **Android:** FCM directo con Firebase Admin (`FIREBASE_SERVICE_ACCOUNT_JSON`). La notificación usa el `channelId` registrado por la app; el sonido lo define el canal (`insar-alert-<tono>-v/n`).
+- **iOS:** Expo Push.
+- La app registra su token FCM en Android y su token Expo en iOS mediante `POST /register`.
 
 ## Endpoints
 
 | Método | Ruta | Uso |
 |---|---|---|
-| GET | `/health` | Estado del servicio |
-| POST | `/register` | Registra el token de Expo y la configuración del dispositivo |
+| GET | `/health` | Estado, `firebaseReady`, dispositivos, último envío y error |
+| POST | `/register` | Registra token FCM o Expo y configuración del dispositivo |
 | POST | `/unregister` | Elimina un dispositivo |
-| POST | `/test` | Envía un push de prueba a un dispositivo registrado |
+| POST | `/test` | Envía un push de prueba |
 
-La app los usa desde **Ajustes → Servidor push** con la URL base:
-
-```text
-https://insarwatch-backend.onrender.com
-```
-
-### Ejemplo de registro
+### Registro Android
 
 ```bash
 curl -X POST https://insarwatch-backend.onrender.com/register \
   -H 'Content-Type: application/json' \
   -d '{
-    "token": "ExponentPushToken[...]",
+    "token": "<token-fcm>",
+    "provider": "fcm",
     "platform": "android",
     "channelId": "insar-alert-siren-v",
     "soundFile": "siren.wav",
-    "minAlertClass": 4,
+    "minAlertClass": 3,
     "sensorSites": { "Slnia": "silvania" },
     "notificationsEnabled": true
   }'
 ```
 
-## Variables de entorno
+## Variables de entorno en Render
 
 | Variable | Valor por defecto | Uso |
 |---|---|---|
-| `API_URL` | `https://monitoreosat.com/api/lecturas` | API de sensores; si queda la URL vieja `sensorinsar.ddns.net`, se migra automáticamente |
-| `PORT` | `8787` (Render lo asigna) | Puerto HTTP |
+| `API_URL` | `https://monitoreosat.com/api/lecturas` | API de sensores; si queda `sensorinsar.ddns.net`, se migra automáticamente |
+| `PORT` | asignado por Render | Puerto HTTP |
 | `POLL_SECONDS` | `20` | Frecuencia de consulta |
 | `DATA_FILE` | `server/data/state.json` | Dispositivos, lecturas y deduplicación |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | vacío | Credencial de Firebase para FCM directo; ya está configurada en Render |
 | `REGISTRATION_SECRET` | vacío | Opcional: exige `Authorization: Bearer` en register/unregister/test |
-| `EXPO_ACCESS_TOKEN` | vacío | Opcional: límites más altos de Expo Push |
-| `PUSH_ENDPOINT` | Expo Push | Endpoint de envío |
+| `EXPO_ACCESS_TOKEN` | vacío | Opcional para Expo/iOS |
 | `REALERT_MINUTES` | `30` | Reaviso mínimo con datos nuevos |
 | `READING_RETENTION_HOURS` | `26` | Retención del buffer |
-| `MAX_DEVICES` | `1000` | Límite de dispositivos |
 
 ## Ejecución local
 
-No tiene dependencias externas; solo requiere Node 22 o superior.
-
 ```bash
-API_URL=https://monitoreosat.com/api/lecturas \
-DATA_FILE=/tmp/insar-state.json \
+npm install
 node server.js
 ```
 
-## Render gratuito: límites importantes
+Requiere Node 22 o superior. Para FCM directo en local hay que definir `FIREBASE_SERVICE_ACCOUNT_JSON`.
 
-- **Se duerme sin tráfico.** Render gratuito apaga el servicio tras unos 15 minutos sin peticiones. Si se duerme, deja de consultar sensores y no envía alertas. El workflow `.github/workflows/keep-awake.yml` hace un ping a `/health` cada 5 minutos para mantenerlo despierto.
-- **El disco es efímero.** En cada reinicio o redeploy se pierde `state.json`, incluidos los dispositivos registrados. La app vuelve a registrarse cuando se abre; mientras esté cerrada no recibirá push tras un reinicio.
-- Para vigilancia 24/7 sin esas dos limitaciones hace falta un servicio always-on con disco persistente (plan de pago de Render) o guardar el estado en una base de datos externa.
+## Render gratuito: límites
 
-## Estado y seguridad
+- **Se duerme sin tráfico.** El workflow `.github/workflows/keep-awake.yml` hace ping a `/health` cada 5 minutos para mantenerlo despierto.
+- **El disco es efímero.** En cada reinicio o redeploy se pierden los dispositivos registrados y el buffer hasta que la app se vuelva a abrir.
+- Para vigilancia 24/7 sin esas limitaciones hace falta un plan always-on con disco persistente o una base de datos externa.
 
-`state.json` guarda tokens de dispositivo, lecturas y deduplicación. No se versiona (está en `.gitignore`). En producción conviene:
+## Estado verificado
 
-- Ejecutar detrás de HTTPS (Render lo da).
-- Definir `REGISTRATION_SECRET` si el servicio queda expuesto.
-- Hacer copia del archivo de estado o usar disco persistente.
-- No registrar tokens completos en los logs.
-
-El envío a Android usa Expo Push; la credencial FCM V1 está configurada en EAS para `com.insarwatch.app`. El servidor no guarda llaves de Firebase.
+- `firebaseReady: true`.
+- La app 1.3.0 se registró y Render envió alertas con `lastPushError: null`.
+- En un emulador Android, con la app en segundo plano, el sistema reprodujo `raw/siren` desde una notificación FCM directa.
+- Si se fuerza la detención desde Ajustes de Android, el sistema bloquea los push hasta abrir la app.

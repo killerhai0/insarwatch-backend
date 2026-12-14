@@ -72,6 +72,7 @@ function buildTestPush(device) {
     };
 }
 async function sendPushMessages(messages, endpoint, accessToken) {
+    const errors = [];
     for (let index = 0; index < messages.length; index += 100) {
         const batch = messages.slice(index, index + 100);
         const headers = {
@@ -92,9 +93,12 @@ async function sendPushMessages(messages, endpoint, accessToken) {
         const payload = (await response.json().catch(() => null));
         for (const item of payload?.data ?? []) {
             if (item.status === 'error') {
+                const detail = `${item.message ?? 'Expo Push error'} ${item.details ? JSON.stringify(item.details) : ''}`.trim();
+                errors.push(detail.slice(0, 240));
                 console.warn('[push] Expo Push error:', item.message, item.details);
             }
         }
     }
+    return errors;
 }
 //# sourceMappingURL=push.js.map

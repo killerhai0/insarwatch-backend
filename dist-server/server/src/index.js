@@ -17,6 +17,9 @@ let server = null;
 let timer = null;
 let lastPollAt = null;
 let lastError = null;
+let lastPushAt = null;
+let lastPushError = null;
+let lastPushCount = 0;
 let lastSaveAt = 0;
 let polling = false;
 function isRecord(value) {
@@ -141,13 +144,21 @@ async function poll() {
             state.gates[device.token] = gates;
         }
         if (messages.length > 0) {
-            await (0, push_1.sendPushMessages)(messages, config.pushEndpoint, config.expoAccessToken);
-            for (const item of pending) {
-                const gates = state.gates[item.token] ?? {};
-                gates[item.key] = { level: item.level, at: now, timestamp: item.timestamp };
-                state.gates[item.token] = gates;
+            const errors = await (0, push_1.sendPushMessages)(messages, config.pushEndpoint, config.expoAccessToken);
+            lastPushAt = Date.now();
+            lastPushCount = messages.length;
+            lastPushError = errors.length > 0 ? errors.slice(0, 3).join(' | ') : null;
+            if (errors.length === 0) {
+                for (const item of pending) {
+                    const gates = state.gates[item.token] ?? {};
+                    gates[item.key] = { level: item.level, at: now, timestamp: item.timestamp };
+                    state.gates[item.token] = gates;
+                }
+                console.log(`[poll] ${messages.length} alerta(s) enviadas`);
             }
-            console.log(`[poll] ${messages.length} alerta(s) enviadas`);
+            else {
+                console.warn('[poll] push con errores:', lastPushError);
+            }
         }
         lastPollAt = Date.now();
         lastError = null;
@@ -265,8 +276,11 @@ async function handleTest(request, response) {
         json(response, 404, { ok: false, error: 'Dispositivo no registrado' });
         return;
     }
-    await (0, push_1.sendPushMessages)([(0, push_1.buildTestPush)(device)], config.pushEndpoint, config.expoAccessToken);
-    json(response, 200, { ok: true });
+    const errors = await (0, push_1.sendPushMessages)([(0, push_1.buildTestPush)(device)], config.pushEndpoint, config.expoAccessToken);
+    json(response, errors.length > 0 ? 502 : 200, {
+        ok: errors.length === 0,
+        errors,
+    });
 }
 async function handleRequest(request, response) {
     setCors(response);
@@ -286,6 +300,9 @@ async function handleRequest(request, response) {
             pollSeconds: config.pollSeconds,
             lastPollAt,
             lastError,
+            lastPushAt,
+            lastPushError,
+            lastPushCount,
             savedAt: state.savedAt,
         });
         return;

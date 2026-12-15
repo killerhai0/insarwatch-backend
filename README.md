@@ -65,7 +65,7 @@ Requiere Node 22 o superior. Para FCM directo en local hay que definir `FIREBASE
 
 ## Render gratuito: límites
 
-- **Se duerme sin tráfico.** El workflow `.github/workflows/keep-awake.yml` hace ping a `/health` cada 5 minutos para mantenerlo despierto.
+- **Se duerme sin tráfico.** Un cronjob externo en cron-job.org (`INSAR Watch - Render keep-awake`) hace `GET` a `/health` cada 5 minutos (zona `America/Bogota`) para mantenerlo despierto. El workflow de GitHub Actions se retiró.
 - **El disco es efímero.** En cada reinicio o redeploy se pierden los dispositivos registrados y el buffer hasta que la app se vuelva a abrir.
 - Para vigilancia 24/7 sin esas limitaciones hace falta un plan always-on con disco persistente o una base de datos externa.
 
